@@ -1,5 +1,6 @@
 import { metres, esc } from './util.js';
-import { fetchStreets, areaKm2, MAX_KM2 } from './osm.js';
+import { fetchStreets, fetchVenues, areaKm2, MAX_KM2 } from './osm.js';
+import { farSearch, osrmRoute } from './far.js';
 import { buildBase, buildModeGraph, nearest } from './graph.js';
 import { Overlay } from './overlay.js';
 import { isOpen } from './hours.js';
@@ -192,16 +193,19 @@ function boxAround(pts, marginM) {
 }
 const contains = (a, b) => a.south <= b.south && a.north >= b.north && a.west <= b.west && a.east >= b.east;
 
+/* The area to download for a group: their box plus a margin for detours. */
+function streetBox(pts) {
+  const need = boxAround(pts, 300);
+  const spanM = Math.max(metres(need.south, need.west, need.north, need.west), metres(need.south, need.west, need.south, need.east));
+  return boxAround(pts, Math.max(900, spanM * 0.25));
+}
+const isFarGroup = pts => !state.cache.some(c => contains(c.box, boxAround(pts, 300))) && areaKm2(streetBox(pts)) > MAX_KM2;
+
 async function ensureStreets(pts, seq) {
   const need = boxAround(pts, 300);
   let entry = state.cache.find(c => contains(c.box, need));
   if (entry) return entry;
-  const spanM = Math.max(metres(need.south, need.west, need.north, need.west), metres(need.south, need.west, need.south, need.east));
-  const box = boxAround(pts, Math.max(900, spanM * 0.25));
-  const km2 = areaKm2(box);
-  if (km2 > MAX_KM2) {
-    throw new Error(`Your friends are spread over about ${Math.round(km2)} km². For now this works up to ${MAX_KM2} km²; try a closer group.`);
-  }
+  const box = streetBox(pts);
   const raw = await fetchStreets(box, p => {
     if (seq !== findSeq) return;
     if (p.phase === 'ask') status(`Getting streets from ${p.host}…`);
@@ -237,6 +241,7 @@ async function find() {
   stopRun(); clearResults();
   setBusy(true);
   try {
+    if (isFarGroup(friends.map(posOf))) { await findFar(friends, seq); return; }
     const entry = await ensureStreets(friends.map(posOf), seq);
     if (seq !== findSeq) return;
     const { base } = entry;
@@ -296,6 +301,38 @@ async function find() {
   }
 }
 
+/* Long distance: travel-time tables from the OSRM routing service instead of a street download. */
+async function findFar(friends, seq) {
+  overlay.setNet(null, null, []);
+  const tags = new Set([...state.kinds].flatMap(k => KIND_TAGS[k])), now = new Date();
+  const venues = state.anywhere ? async () => null : async box => {
+    const all = await fetchVenues(box, p => {
+      if (seq === findSeq && p.phase === 'wait') status(`The OpenStreetMap servers are busy. Trying again in ${p.wait} s…`);
+    }).catch(() => { throw new Error("Couldn't get places from OpenStreetMap right now. Try again in a few minutes, or choose Anywhere."); });
+    return all.filter(v => tags.has(v.kind))
+      .map(v => ({ ...v, open: isOpen(v.hours, now) }))
+      .filter(v => !(state.openNow && v.open === false));
+  };
+  const { results, checked } = await farSearch(
+    friends.map(f => { const p = posOf(f); return { lat: p.lat, lon: p.lng, mode: f.mode }; }),
+    { obj: state.obj, k: TOP_K, venues, onStatus: t => { if (seq === findSeq) status(t); } },
+  );
+  if (seq !== findSeq) return;
+  state.run = { id: ++runSeq, far: true, friends, done: true, first: state.fitNext };
+  state.fitNext = false;
+  setBusy(false);
+  presentResults(results.map(r => {
+    const venue = r.kind != null;
+    return {
+      times: r.times, paths: null,
+      lat: venue ? r.lat : r.snap.lat, lon: venue ? r.lon : r.snap.lon,
+      name: venue ? (r.name || KIND_LABEL[r.kind] || r.kind) : r.snap.name ? `On ${r.snap.name}` : 'Meeting point',
+      kind: venue ? (KIND_LABEL[r.kind] || r.kind) : 'Street',
+      open: venue ? r.open : null,
+    };
+  }), `Long-distance mode: compared ${checked} places using the OSRM routing service.`);
+}
+
 function stopRun() {
   if (state.run) worker.postMessage({ type: 'stop' });
   state.run = null;
@@ -329,10 +366,9 @@ function tick() {
 
 /* ---------- results ---------- */
 function showResults(results, exp) {
-  const { entry, venueByNode, first } = state.run;
+  const { entry, venueByNode } = state.run;
   const { base } = entry;
-  if (!results.length) { status('These friends have no place in common they can all reach.'); return; }
-  state.results = results.map(r => {
+  presentResults(results.map(r => {
     const venues = venueByNode?.get(r.v) || [];
     const v = venues[0];
     const street = base.streetName[r.v];
@@ -342,12 +378,17 @@ function showResults(results, exp) {
       name: v ? (v.name || KIND_LABEL[v.kind] || v.kind) : street ? `On ${street}` : 'Street corner',
       kind: v ? (KIND_LABEL[v.kind] || v.kind) + (venues.length > 1 ? ` + ${venues.length - 1} more here` : '') : 'Street',
       open: v ? v.open : null,
-      longest: Math.max(...r.times), total: r.times.reduce((a, b) => a + b, 0),
     };
-  });
+  }), `Found the ${results.length === 1 ? 'best spot' : `${results.length} best spots`} after checking ${exp.toLocaleString()} street points.`);
+}
+
+function presentResults(items, text) {
+  const { first } = state.run;
+  if (!items.length) { status('These friends have no place in common they can all reach.'); return; }
+  state.results = items.map(r => ({ ...r, longest: Math.max(...r.times), total: r.times.reduce((a, b) => a + b, 0) }));
   state.sel = 0;
   state.live = true;
-  status(`Found ${state.results.length === 1 ? 'the best spot' : `the ${state.results.length} best spots`} after checking ${exp.toLocaleString()} street points.`);
+  status(text);
   renderResults(); renderFriends(); drawSpots(); drawRoutes(); updateSummary();
   if (first) {
     const pts = [...state.run.friends.map(posOf), ...state.results.map(r => L.latLng(r.lat, r.lon))];
@@ -416,11 +457,30 @@ function drawSpots() {
 
 function drawRoutes() {
   routeLayer.clearLayers();
-  const r = state.results?.[state.sel];
+  const r = state.results?.[state.sel], run = state.run;
   if (!r) return;
-  const { base } = state.run.entry;
-  r.paths.forEach((path, f) => {
-    const pts = path.map(k => [base.lat[k], base.lon[k]]);
+  if (run.far) {
+    if (r.lines) return drawLines(r.lines);
+    if (r.loading) return;
+    r.loading = true;
+    Promise.all(run.friends.map(f => {
+      const p = posOf(f);
+      return osrmRoute(f.mode, { lat: p.lat, lon: p.lng }, r).catch(() => null);
+    })).then(lines => {
+      r.loading = false;
+      r.lines = lines;
+      if (state.run === run && state.results?.[state.sel] === r) drawLines(lines);
+    });
+    return;
+  }
+  const { base } = run.entry;
+  drawLines(r.paths.map(path => path.map(k => [base.lat[k], base.lon[k]])));
+}
+
+function drawLines(lines) {
+  routeLayer.clearLayers();
+  lines.forEach((pts, f) => {
+    if (!pts) return;
     L.polyline(pts, { color: '#fff', weight: 9, opacity: .85, interactive: false }).addTo(routeLayer);
     L.polyline(pts, { color: state.run.friends[f].color, weight: 5, opacity: 1, interactive: false }).addTo(routeLayer);
   });

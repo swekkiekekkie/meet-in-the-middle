@@ -60,15 +60,8 @@ async function fetchOne(url, q, onProgress) {
   }
 }
 
-/**
- * Download all highways plus cafés/bars/pubs/restaurants in a bounding box from Overpass.
- * Throws an Error listing what each server said if every attempt fails.
- * @param {{south:number,west:number,north:number,east:number}} box
- * @param {(p:{phase:string,host?:string,bytes?:number,wait?:number})=>void} [onProgress]
- */
-export async function fetchStreets(box, onProgress = () => {}) {
-  const bb = `${box.south},${box.west},${box.north},${box.east}`;
-  const q = `[out:json][timeout:60];(way["highway"](${bb});node["amenity"~"^(cafe|bar|pub|restaurant)$"](${bb}););out body;>;out skel qt;`;
+/** Run an Overpass query, trying every mirror over a few rounds. */
+async function overpass(q, onProgress = () => {}) {
   const why = {};
   for (let round = 0; round < ROUNDS; round++) {
     for (let s = PAUSE_S[round]; s > 0; s--) {
@@ -86,4 +79,25 @@ export async function fetchStreets(box, onProgress = () => {}) {
     }
   }
   throw new Error(Object.entries(why).map(([h, m]) => `${h}: ${m}`).join('; '));
+}
+
+const bbox = b => `${b.south},${b.west},${b.north},${b.east}`;
+const VENUES = 'node["amenity"~"^(cafe|bar|pub|restaurant)$"]';
+
+/**
+ * Download all highways plus cafés/bars/pubs/restaurants in a bounding box.
+ * @param {{south:number,west:number,north:number,east:number}} box
+ * @param {(p:{phase:string,host?:string,bytes?:number,wait?:number})=>void} [onProgress]
+ */
+export function fetchStreets(box, onProgress) {
+  const bb = bbox(box);
+  return overpass(`[out:json][timeout:60];(way["highway"](${bb});${VENUES}(${bb}););out body;>;out skel qt;`, onProgress);
+}
+
+/** Only the venues in a box, as [{name, kind, lat, lon, hours}] (small and quick, even for big areas). */
+export async function fetchVenues(box, onProgress) {
+  const raw = await overpass(`[out:json][timeout:40];${VENUES}(${bbox(box)});out body 3000;`, onProgress);
+  return raw.elements.filter(e => e.type === 'node' && e.tags).map(e => ({
+    name: e.tags.name || '', kind: e.tags.amenity, lat: e.lat, lon: e.lon, hours: e.tags.opening_hours || null,
+  }));
 }

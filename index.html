@@ -63,11 +63,12 @@
     <details class="adv">
       <summary>Advanced and how it works</summary>
       <p>Each friend's route search grows outward along real streets at their own travel speed. The searches run at the same time and aim at each other. The first place they can all reach within the best possible time wins. Once the best few places are certain, the search stops. The coloured lines show where each friend's search went.</p>
+      <p>For groups spread over more than about 50 km², downloading every street would be too much. The app then switches to long-distance mode: it asks the OSRM routing service for travel times to a grid of points, then compares the real places around the best area. That's very close to the best spot, but not guaranteed to be the best.</p>
       <div class="row"><label for="goal">Search</label>
         <select id="goal"><option value="1">Aimed at the others</option><option value="0">Plain circles (slower, same answer)</option></select></div>
       <div class="row"><label for="speed">Animation</label>
         <input id="speed" type="range" min="0" max="10" step="1" value="4" aria-describedby="speedOut"><output id="speedOut"></output></div>
-      <p class="fine">Street and venue data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, via Overpass and Nominatim.</p>
+      <p class="fine">Street and venue data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, via Overpass and Nominatim. Long-distance routing by the <a href="https://routing.openstreetmap.de/about.html" target="_blank" rel="noopener">FOSSGIS OSRM service</a>.</p>
     </details>
   </div>
 
