@@ -1,5 +1,7 @@
 import { metres } from './util.js';
 
+export const MODES = ['walk', 'bike', 'car'];
+
 /* Default car speeds in km/h when no maxspeed is tagged. */
 const CAR = {
   motorway: 100, motorway_link: 60, trunk: 80, trunk_link: 50, primary: 50, primary_link: 40,
@@ -45,114 +47,141 @@ export function directions(t, mode) {
 const CELL = 0.002;
 
 /**
- * Build a routable graph from Overpass JSON.
- * adj[i] is a flat array [to, seconds, to, seconds, ...].
+ * Shared node set for every travel mode, built from Overpass JSON.
+ * Node indices are the same in every mode graph, so friends can travel by different modes.
  */
-export function buildGraph(raw, mode) {
-  const coord = new Map(), venuesRaw = [];
+export function buildBase(raw) {
+  const coord = new Map(), venues = [];
   for (const e of raw.elements) {
     if (e.type !== 'node') continue;
     coord.set(e.id, [e.lat, e.lon]);
     if (e.tags && e.tags.amenity) {
-      venuesRaw.push({ name: e.tags.name || e.tags.amenity, kind: e.tags.amenity, lat: e.lat, lon: e.lon });
+      venues.push({
+        name: e.tags.name || '', kind: e.tags.amenity, lat: e.lat, lon: e.lon,
+        hours: e.tags.opening_hours || null,
+      });
     }
   }
-  const idx = new Map(), lat = [], lon = [], adj = [];
+  const idx = new Map(), lat = [], lon = [], streetName = [];
   const id2i = id => {
     let i = idx.get(id);
     if (i === undefined) {
       const c = coord.get(id);
       if (!c) return -1;
       i = lat.length;
-      idx.set(id, i); lat.push(c[0]); lon.push(c[1]); adj.push([]);
+      idx.set(id, i); lat.push(c[0]); lon.push(c[1]);
     }
     return i;
   };
-  let edges = 0, vmax = 0;
+  const ways = [];
   for (const e of raw.elements) {
     if (e.type !== 'way' || !e.tags || !e.tags.highway) continue;
-    const sp = speedFor(e.tags, mode);
-    if (!sp) continue;
-    if (sp > vmax) vmax = sp;
-    const [fw, bw] = directions(e.tags, mode);
-    for (let k = 1; k < e.nodes.length; k++) {
-      const a = id2i(e.nodes[k - 1]), b = id2i(e.nodes[k]);
-      if (a < 0 || b < 0) continue;
-      const s = metres(lat[a], lon[a], lat[b], lon[b]) / sp;
-      if (fw) { adj[a].push(b, s); edges++; }
-      if (bw) { adj[b].push(a, s); edges++; }
-    }
+    const nodes = Int32Array.from(e.nodes, id2i);
+    ways.push({ nodes, tags: e.tags });
+    if (e.tags.name) for (const i of nodes) if (i >= 0 && streetName[i] === undefined) streetName[i] = e.tags.name;
   }
-  const G = {
-    n: lat.length, lat: Float64Array.from(lat), lon: Float64Array.from(lon), adj, mode, edges,
-    vmax: vmax || 1, venues: [], venueAt: new Map(), grid: new Map(),
-    main: largestSCC(adj),
+  const base = {
+    n: lat.length, lat: Float64Array.from(lat), lon: Float64Array.from(lon),
+    ways, venues, streetName, grid: new Map(),
   };
-  /* Only nodes in the main strongly connected part are snapped to or used as meeting spots,
-     so everyone can always reach every candidate (no isolated car parks or one-way dead ends). */
-  for (let i = 0; i < G.n; i++) {
-    if (!G.main[i]) continue;
-    const k = Math.floor(G.lat[i] / CELL) + ':' + Math.floor(G.lon[i] / CELL);
-    let a = G.grid.get(k);
-    if (!a) G.grid.set(k, a = []);
+  for (let i = 0; i < base.n; i++) {
+    const k = Math.floor(base.lat[i] / CELL) + ':' + Math.floor(base.lon[i] / CELL);
+    let a = base.grid.get(k);
+    if (!a) base.grid.set(k, a = []);
     a.push(i);
   }
-  for (const v of venuesRaw) {
-    const node = nearest(G, v.lat, v.lon);
-    if (node < 0 || metres(v.lat, v.lon, G.lat[node], G.lon[node]) > 80) continue;
-    v.node = node;
-    G.venues.push(v);
-    if (!G.venueAt.has(node)) G.venueAt.set(node, G.venues.length - 1);
+  return base;
+}
+
+/**
+ * Routable graph for one mode in compressed form: neighbours of v are to[off[v]..off[v+1]),
+ * with travel times in seconds in w. `main` marks the largest strongly connected part.
+ * `segs` holds each usable street segment once, as index pairs, for drawing.
+ */
+export function buildModeGraph(base, mode) {
+  const { n, lat, lon } = base;
+  const from = [], to = [], w = [];
+  let vmax = 0;
+  for (const { nodes, tags } of base.ways) {
+    const sp = speedFor(tags, mode);
+    if (!sp) continue;
+    if (sp > vmax) vmax = sp;
+    const [fw, bw] = directions(tags, mode);
+    for (let k = 1; k < nodes.length; k++) {
+      const a = nodes[k - 1], b = nodes[k];
+      if (a < 0 || b < 0) continue;
+      const s = metres(lat[a], lon[a], lat[b], lon[b]) / sp;
+      if (fw) { from.push(a); to.push(b); w.push(s); }
+      if (bw) { from.push(b); to.push(a); w.push(s); }
+    }
   }
-  return G;
+  const m = from.length;
+  const off = new Int32Array(n + 1);
+  for (let i = 0; i < m; i++) off[from[i] + 1]++;
+  for (let i = 0; i < n; i++) off[i + 1] += off[i];
+  const cur = off.slice(0, n), T = new Int32Array(m), W = new Float64Array(m);
+  for (let i = 0; i < m; i++) { const p = cur[from[i]]++; T[p] = to[i]; W[p] = w[i]; }
+
+  const seen = new Set(), segs = [];
+  for (let i = 0; i < m; i++) {
+    const a = Math.min(from[i], to[i]), b = Math.max(from[i], to[i]), key = a * n + b;
+    if (seen.has(key)) continue;
+    seen.add(key); segs.push(a, b);
+  }
+  return { mode, off, to: T, w: W, vmax: vmax || 1, main: largestSCC(n, off, T), segs: Int32Array.from(segs), edges: m };
 }
 
 /** Uint8Array marking the largest strongly connected component (iterative Tarjan). */
-export function largestSCC(adj) {
-  const n = adj.length;
+export function largestSCC(n, off, to) {
   const index = new Int32Array(n).fill(-1), low = new Int32Array(n), onStack = new Uint8Array(n);
   const comp = new Int32Array(n).fill(-1);
-  const stack = [], call = [];
+  const stack = [], callV = [], callE = [];
   let next = 0, nComp = 0, bestComp = -1, bestSize = 0;
+  const visit = v => {
+    index[v] = low[v] = next++;
+    stack.push(v); onStack[v] = 1;
+    callV.push(v); callE.push(off[v]);
+  };
   for (let root = 0; root < n; root++) {
     if (index[root] >= 0) continue;
-    call.push(root, 0);
-    while (call.length) {
-      const j = call.pop(), v = call.pop();
-      if (j === 0) { index[v] = low[v] = next++; stack.push(v); onStack[v] = 1; }
-      else { const w = adj[v][j - 2]; if (low[w] < low[v]) low[v] = low[w]; }
-      let k = j, pushed = false;
-      for (; k < adj[v].length; k += 2) {
-        const w = adj[v][k];
-        if (index[w] < 0) { call.push(v, k + 2, w, 0); pushed = true; break; }
-        if (onStack[w] && index[w] < low[v]) low[v] = index[w];
+    visit(root);
+    while (callV.length) {
+      const top = callV.length - 1, v = callV[top], e = callE[top];
+      if (e < off[v + 1]) {
+        callE[top] = e + 1;
+        const w = to[e];
+        if (index[w] < 0) visit(w);
+        else if (onStack[w] && index[w] < low[v]) low[v] = index[w];
+        continue;
       }
-      if (pushed) continue;
       if (low[v] === index[v]) {
         let size = 0, w;
         do { w = stack.pop(); onStack[w] = 0; comp[w] = nComp; size++; } while (w !== v);
         if (size > bestSize) { bestSize = size; bestComp = nComp; }
         nComp++;
       }
+      callV.pop(); callE.pop();
+      if (callV.length) { const u = callV[callV.length - 1]; if (low[v] < low[u]) low[u] = low[v]; }
     }
   }
   const main = new Uint8Array(n);
-  for (let i = 0; i < n; i++) if (comp[i] === bestComp && adj[i].length) main[i] = 1;
+  for (let i = 0; i < n; i++) if (comp[i] === bestComp && off[i + 1] > off[i]) main[i] = 1;
   return main;
 }
 
-/** Index of the nearest routable node, or -1. */
-export function nearest(G, la, lo) {
-  if (!G) return -1;
+/** Index of the nearest node allowed by `mask` (all nodes if omitted), or -1. */
+export function nearest(base, la, lo, mask) {
+  if (!base) return -1;
   const cy = Math.floor(la / CELL), cx = Math.floor(lo / CELL);
   let best = -1, bd = Infinity;
   for (let r = 0; r <= 12; r++) {
     for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) {
       if (Math.max(Math.abs(y - cy), Math.abs(x - cx)) !== r) continue;
-      const a = G.grid.get(y + ':' + x);
+      const a = base.grid.get(y + ':' + x);
       if (!a) continue;
       for (const i of a) {
-        const d = metres(la, lo, G.lat[i], G.lon[i]);
+        if (mask && !mask[i]) continue;
+        const d = metres(la, lo, base.lat[i], base.lon[i]);
         if (d < bd) { bd = d; best = i; }
       }
     }

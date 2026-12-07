@@ -2,30 +2,83 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Meet in the middle</title>
 <meta name="description" content="Find the fairest café, bar or street corner for a group of friends to meet, using real OpenStreetMap streets.">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16181d" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="stylesheet" href="src/style.css">
 </head>
 <body>
-<div id="map"></div>
-<canvas id="cv"></canvas>
-<div id="panel">
-  <h1>Meet in the middle</h1>
-  <p class="hint">Move the map to your area and load the streets. Then tap the map to place friends (drag to move them) and find the spot.</p>
-  <div class="row"><button id="load">Load streets in view</button></div>
-  <div class="row"><label for="mode">Travel by</label><select id="mode"><option value="walk">Walking</option><option value="bike" selected>Cycling</option><option value="car">Car</option></select></div>
-  <div class="row"><label for="obj">Best means</label><select id="obj"><option value="max">Fairest (shortest longest trip)</option><option value="sum">Least total travel</option></select></div>
-  <div class="row"><label for="meet">Meet at</label><select id="meet"><option value="venue">Cafés, bars, restaurants</option><option value="any">Anywhere on a street</option></select></div>
-  <div class="row"><label for="goal">Search</label><select id="goal"><option value="1">Aimed at the others</option><option value="0">Plain circles</option></select></div>
-  <div class="row"><label for="speed">Animation</label><input id="speed" type="range" min="20" max="4000" step="20" value="400"></div>
-  <div class="row"><button id="go" class="primary">Find the spot</button><button id="clear">Clear friends</button></div>
-  <div id="status" role="status">Streets not loaded yet.</div>
-  <ul id="friends"></ul>
-  <div id="result"></div>
-</div>
+<div id="map" aria-label="Map. Tap to add a friend."></div>
+<canvas id="cv" aria-hidden="true"></canvas>
+
+<aside id="panel">
+  <button id="handle" class="handle" aria-label="Show or hide the panel" aria-expanded="true"><span></span></button>
+  <header class="top">
+    <div>
+      <h1>Meet in the middle</h1>
+      <p id="summary" class="summary">Find a fair place to meet.</p>
+    </div>
+    <button id="share" class="ghost small" title="Copy a link to this setup">Share</button>
+  </header>
+
+  <div class="body">
+    <section class="step" data-step="1">
+      <h2><span class="num">1</span>Where</h2>
+      <form id="placeForm" class="search" role="search">
+        <input id="place" type="search" placeholder="Search a town, street or address" autocomplete="off" aria-label="Search a place">
+        <button type="submit" class="ghost" aria-label="Search">Search</button>
+      </form>
+      <ul id="places" class="places"></ul>
+    </section>
+
+    <section class="step" data-step="2">
+      <h2><span class="num">2</span>Who's coming</h2>
+      <ul id="friends" class="friends"></ul>
+      <p id="friendsHint" class="hint">Tap the map to add a friend, or search an address above and press <b>Add</b>.</p>
+      <button id="me" class="ghost">Add my location</button>
+    </section>
+
+    <section class="step" data-step="3">
+      <h2><span class="num">3</span>Where to meet</h2>
+      <div class="seg" id="obj" role="radiogroup" aria-label="What counts as best">
+        <button type="button" role="radio" data-v="max">Fairest</button>
+        <button type="button" role="radio" data-v="sum">Least total travel</button>
+      </div>
+      <p class="hint" id="objHint"></p>
+      <div class="chips" id="kinds" aria-label="Kind of place">
+        <button type="button" class="chip" data-k="cafe">Café</button>
+        <button type="button" class="chip" data-k="bar">Bar</button>
+        <button type="button" class="chip" data-k="restaurant">Restaurant</button>
+        <button type="button" class="chip" data-k="any">Anywhere</button>
+        <button type="button" class="chip" id="openNow">Open now</button>
+      </div>
+    </section>
+
+    <section id="results" aria-live="polite"></section>
+
+    <details class="adv">
+      <summary>Advanced and how it works</summary>
+      <p>Each friend's route search grows outward along real streets at their own travel speed. The searches run at the same time and aim at each other. The first place they can all reach within the best possible time wins. Once the best few places are certain, the search stops. The coloured lines show where each friend's search went.</p>
+      <div class="row"><label for="goal">Search</label>
+        <select id="goal"><option value="1">Aimed at the others</option><option value="0">Plain circles (slower, same answer)</option></select></div>
+      <div class="row"><label for="speed">Animation</label>
+        <input id="speed" type="range" min="0" max="10" step="1" value="4" aria-describedby="speedOut"><output id="speedOut"></output></div>
+      <p class="fine">Street and venue data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, via Overpass and Nominatim.</p>
+    </details>
+  </div>
+
+  <footer class="actions">
+    <button id="go" class="primary">Find the spot</button>
+    <div id="status" class="status" role="status"></div>
+  </footer>
+</aside>
+
+<div id="toast" class="toast" role="status" hidden></div>
+
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script type="module" src="src/main.js"></script>
 </body>

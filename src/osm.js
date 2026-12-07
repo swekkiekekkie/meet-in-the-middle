@@ -11,7 +11,7 @@ const PAUSE_S = [0, 5, 15];
 const FIRST_BYTE_MS = 20_000;
 const DOWNLOAD_MS = 90_000;
 
-export const MAX_KM2 = 30;
+export const MAX_KM2 = 50;
 
 export function areaKm2({ south: S, west: W, north: N, east: E }) {
   return (N - S) * 111 * (E - W) * 111 * Math.cos((N + S) / 2 * Math.PI / 180);

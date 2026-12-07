@@ -1,18 +1,18 @@
 /**
- * Canvas layer above the map that draws the street network and the search trees.
+ * Canvas layer above the map that draws the street network and each friend's search tree.
  * Screen positions are cached per view; while panning the canvas is shifted with CSS.
  */
+const DARK = matchMedia('(prefers-color-scheme: dark)');
+
 export class Overlay {
-  /**
-   * @param {L.Map} map
-   * @param {HTMLCanvasElement} canvas
-   * @param {() => {G:object|null, run:object|null, colors:string[]}} getState
-   */
-  constructor(map, canvas, getState) {
+  constructor(map, canvas) {
     this.map = map;
     this.cv = canvas;
     this.cx = canvas.getContext('2d');
-    this.getState = getState;
+    this.lat = this.lon = null;
+    this.segs = [];
+    this.trees = [];
+    this.colors = [];
     this.px = this.py = null;
     this.refLL = this.refPt = null;
 
@@ -23,10 +23,43 @@ export class Overlay {
     });
     map.on('zoomstart', () => { canvas.style.opacity = 0; });
     map.on('moveend zoomend resize', () => this.refresh());
+    DARK.addEventListener('change', () => this.redraw());
     this.refresh();
   }
 
-  /** Re-fit, re-project and redraw everything (call after the graph changes). */
+  /** Show a street network: node coordinates plus a list of [a,b,a,b…] segment arrays. */
+  setNet(lat, lon, segsList) {
+    this.lat = lat; this.lon = lon; this.segs = segsList;
+    this.refresh();
+  }
+
+  startTrees(colors) {
+    this.colors = colors;
+    this.trees = colors.map(() => []);
+    this.redraw();
+  }
+
+  clearTrees() {
+    this.trees = [];
+    this.redraw();
+  }
+
+  /** Add [friend, node, parent] triples and draw just those. */
+  addFresh(fresh) {
+    if (!this.trees.length) return;
+    const by = this.trees.map(() => []);
+    for (let i = 0; i < fresh.length; i += 3) {
+      const u = fresh[i + 2];
+      if (u < 0) continue;
+      by[fresh[i]].push(u, fresh[i + 1]);
+    }
+    by.forEach((pairs, f) => {
+      if (!pairs.length) return;
+      for (const x of pairs) this.trees[f].push(x);
+      if (this.px) this.strokePairs(pairs, this.colors[f], 2.2, .75);
+    });
+  }
+
   refresh() {
     this.fit();
     this.cachePoints();
@@ -44,26 +77,28 @@ export class Overlay {
   }
 
   cachePoints() {
-    const { G } = this.getState();
     this.cv.style.transform = '';
     this.refLL = this.map.getCenter();
     this.refPt = this.map.latLngToContainerPoint(this.refLL);
-    if (!G) { this.px = this.py = null; return; }
-    this.px = new Float32Array(G.n);
-    this.py = new Float32Array(G.n);
-    for (let i = 0; i < G.n; i++) {
-      const p = this.map.latLngToContainerPoint([G.lat[i], G.lon[i]]);
-      this.px[i] = p.x; this.py[i] = p.y;
+    if (!this.lat) { this.px = this.py = null; return; }
+    const n = this.lat.length;
+    this.px = new Float32Array(n);
+    this.py = new Float32Array(n);
+    /* project once via Leaflet's own math, then offset: much faster than per-point calls */
+    const zoom = this.map.getZoom(), origin = this.map.getPixelOrigin(), pane = this.map.containerPointToLayerPoint([0, 0]);
+    for (let i = 0; i < n; i++) {
+      const p = this.map.project([this.lat[i], this.lon[i]], zoom);
+      this.px[i] = p.x - origin.x - pane.x;
+      this.py[i] = p.y - origin.y - pane.y;
     }
   }
 
-  strokeTree(run, color, f, nodes) {
-    const { cx, px, py } = this, par = run.par[f];
-    cx.strokeStyle = color; cx.globalAlpha = .7; cx.lineWidth = 2.2; cx.lineCap = 'round';
+  strokePairs(pairs, color, width, alpha) {
+    const { cx, px, py } = this;
+    cx.strokeStyle = color; cx.globalAlpha = alpha; cx.lineWidth = width; cx.lineCap = 'round';
     cx.beginPath();
-    for (const v of nodes) {
-      const u = par[v];
-      if (u < 0) continue;
+    for (let i = 0; i < pairs.length; i += 2) {
+      const u = pairs[i], v = pairs[i + 1];
       cx.moveTo(px[u], py[u]); cx.lineTo(px[v], py[v]);
     }
     cx.stroke();
@@ -71,32 +106,11 @@ export class Overlay {
   }
 
   redraw() {
-    const { cx, cv, px, py } = this;
-    const { G, run, colors } = this.getState();
+    const { cx, cv } = this;
     cx.clearRect(0, 0, cv.width, cv.height);
-    if (!G || !px) return;
-    cx.strokeStyle = '#374151'; cx.globalAlpha = .45; cx.lineWidth = 1.2;
-    cx.beginPath();
-    for (let a = 0; a < G.n; a++) {
-      const e = G.adj[a];
-      for (let j = 0; j < e.length; j += 2) {
-        const b = e[j];
-        if (b < a && G.adj[b].includes(a)) continue;
-        cx.moveTo(px[a], py[a]); cx.lineTo(px[b], py[b]);
-      }
-    }
-    cx.stroke();
-    cx.globalAlpha = 1;
-    if (run) for (let f = 0; f < run.n; f++) this.strokeTree(run, colors[f], f, run.settled[f]);
-  }
-
-  /** Draw only nodes settled since the last call. */
-  drawFresh() {
-    const { run, colors } = this.getState();
-    if (!this.px || !run || !run.fresh.length) return;
-    const by = Array.from({ length: run.n }, () => []);
-    for (let i = 0; i < run.fresh.length; i += 2) by[run.fresh[i]].push(run.fresh[i + 1]);
-    run.fresh.length = 0;
-    by.forEach((nodes, f) => { if (nodes.length) this.strokeTree(run, colors[f], f, nodes); });
+    if (!this.px) return;
+    const net = DARK.matches ? '#c9ced8' : '#374151';
+    for (const segs of this.segs) this.strokePairs(segs, net, 1.1, .4);
+    this.trees.forEach((pairs, f) => this.strokePairs(pairs, this.colors[f], 2.2, .75));
   }
 }
