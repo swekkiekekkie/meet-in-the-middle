@@ -14,6 +14,8 @@ OpenStreetMap streets (walking, cycling or car).
 - Shows the five best spots, with each friend's travel time and Google Maps directions
 - The whole setup lives in the URL, so **Share** gives a link that reproduces it
 - Streets download automatically around the group and are cached for the session
+- **Long-distance mode** for groups spread over more than ~50 km² (up to 300 km apart): travel times
+  come from the public OSRM routing service instead of a street download
 - Dark mode, and a bottom-sheet layout on phones
 
 ## How it works
@@ -23,6 +25,12 @@ OpenStreetMap streets (walking, cycling or car).
    largest strongly connected part so every friend can reach every candidate.
 3. In a Web Worker, a lockstep multi-source A* grows from every friend at once, aimed at the
    others, and stops as soon as the five best spots are provably optimal.
+
+For spread-out groups, step 1 would be too big a download. Then a straight-line estimate picks
+the promising area, and the real travel times to up to 250 venues there (or a grid of points)
+come from the [FOSSGIS OSRM service](https://routing.openstreetmap.de/about.html) in one request
+per travel mode. That service answers about one request per 10 seconds per user, so the app keeps
+requests few and large.
 
 ## Layout
 
@@ -37,7 +45,8 @@ OpenStreetMap streets (walking, cycling or car).
 | `src/overlay.js` | Canvas drawing of the network and search trees |
 | `src/hours.js` | Reads common `opening_hours` values |
 | `src/share.js` | URL hash encode/decode |
-| `src/geocode.js` | Place search via Nominatim |
+| `src/geocode.js` | Place search and place names via Nominatim |
+| `src/far.js` | Long-distance mode: estimate the area, then one OSRM table request per mode |
 
 ## Develop
 
