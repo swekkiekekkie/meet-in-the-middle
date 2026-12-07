@@ -632,6 +632,10 @@ $('share').onclick = async () => {
 };
 
 /* ---------- start ---------- */
+/* We only ever change the hash with replaceState, which doesn't fire this: so a hashchange
+   means someone opened a different shared link in this tab. Start over with it. */
+addEventListener('hashchange', () => location.reload());
+
 {
   const s = decodeState(location.hash);
   Object.assign(state, { obj: s.obj, kinds: s.kinds, anywhere: s.anywhere, openNow: s.openNow });

@@ -8,7 +8,7 @@ const ENDPOINTS = [
 ];
 const ROUNDS = 3;
 const PAUSE_S = [0, 5, 15];
-const FIRST_BYTE_MS = 20_000;
+const FIRST_BYTE_MS = 35_000;
 const DOWNLOAD_MS = 90_000;
 
 export const MAX_KM2 = 50;
@@ -60,6 +60,14 @@ async function fetchOne(url, q, onProgress) {
   }
 }
 
+/* Remember the mirror that answered last and try it first next time. */
+const PREF_KEY = 'mitm.overpass';
+function ordered() {
+  let pref = null;
+  try { pref = localStorage.getItem(PREF_KEY); } catch { /* private mode */ }
+  return ENDPOINTS.includes(pref) ? [pref, ...ENDPOINTS.filter(u => u !== pref)] : ENDPOINTS;
+}
+
 /** Run an Overpass query, trying every mirror over a few rounds. */
 async function overpass(q, onProgress = () => {}) {
   const why = {};
@@ -68,10 +76,12 @@ async function overpass(q, onProgress = () => {}) {
       onProgress({ phase: 'wait', wait: s });
       await sleep(1000);
     }
-    for (const url of ENDPOINTS) {
+    for (const url of ordered()) {
       onProgress({ phase: 'ask', host: host(url) });
       try {
-        return await fetchOne(url, q, onProgress);
+        const data = await fetchOne(url, q, onProgress);
+        try { localStorage.setItem(PREF_KEY, url); } catch { /* private mode */ }
+        return data;
       } catch (err) {
         console.warn(url, err);
         why[host(url)] = err.message;
