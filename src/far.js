@@ -14,16 +14,33 @@ export const MAX_SPAN_M = 300_000;
 
 const ll = p => `${p.lon.toFixed(5)},${p.lat.toFixed(5)}`;
 
-async function getJSON(url, signal) {
-  const res = await fetch(url, { signal });
-  if (!res.ok) throw new Error(res.status === 429 ? 'The routing service is busy. Try again in a minute.' : `Routing service error (HTTP ${res.status}).`);
-  const j = await res.json();
-  if (j.code !== 'Ok') throw new Error(`Routing service error (${j.code}).`);
-  return j;
+/* The public server limits bursts: keep requests at least GAP_MS apart and retry when told
+   it's busy (HTTP 429), waiting a little longer each time. */
+const GAP_MS = 1200;
+const RETRY_S = [2, 5, 10];
+let lastAt = 0;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function getJSON(url, signal, onWait = () => {}) {
+  for (let attempt = 0; ; attempt++) {
+    const wait = lastAt + GAP_MS - Date.now();
+    lastAt = Math.max(Date.now(), lastAt + GAP_MS);
+    if (wait > 0) await sleep(wait);
+    const res = await fetch(url, { signal });
+    if (res.status === 429 && attempt < RETRY_S.length) {
+      onWait(RETRY_S[attempt]);
+      await sleep(RETRY_S[attempt] * 1000);
+      continue;
+    }
+    if (!res.ok) throw new Error(res.status === 429 ? 'The routing service is busy. Try again in a minute.' : `Routing service error (HTTP ${res.status}).`);
+    const j = await res.json();
+    if (j.code !== 'Ok') throw new Error(`Routing service error (${j.code}).`);
+    return j;
+  }
 }
 
 /** Travel times (s) from each source to each destination for one mode, plus snapped destinations. */
-export async function osrmTable(mode, sources, dests, signal) {
+export async function osrmTable(mode, sources, dests, signal, onWait) {
   const times = sources.map(() => []), snapped = [];
   const per = MAX_COORDS - sources.length;
   for (let i = 0; i < dests.length; i += per) {
@@ -31,7 +48,7 @@ export async function osrmTable(mode, sources, dests, signal) {
     const pts = [...sources, ...chunk].map(ll).join(';');
     const src = sources.map((_, j) => j).join(';');
     const dst = chunk.map((_, j) => j + sources.length).join(';');
-    const j = await getJSON(`${BASE}${PROFILE[mode]}/table/v1/driving/${pts}?sources=${src}&destinations=${dst}&annotations=duration`, signal);
+    const j = await getJSON(`${BASE}${PROFILE[mode]}/table/v1/driving/${pts}?sources=${src}&destinations=${dst}&annotations=duration`, signal, onWait);
     j.durations.forEach((row, s) => { for (const x of row) times[s].push(x == null ? Infinity : x); });
     for (const d of j.destinations) snapped.push({ lat: d.location[1], lon: d.location[0], name: d.name || '' });
   }
@@ -88,12 +105,12 @@ export function pickTop(items, k, spreadM = 0) {
  * Score candidate places for everyone: one table request per travel mode.
  * Returns the candidates with snapped position, street name, per-friend times and score.
  */
-export async function scoreAll(friends, cands, obj, table, signal) {
+export async function scoreAll(friends, cands, obj, table, signal, onWait) {
   const times = friends.map(() => null);
   let snapped = null;
   for (const mode of new Set(friends.map(f => f.mode))) {
     const idx = friends.map((f, i) => f.mode === mode ? i : -1).filter(i => i >= 0);
-    const r = await table(mode, idx.map(i => friends[i]), cands, signal);
+    const r = await table(mode, idx.map(i => friends[i]), cands, signal, onWait);
     idx.forEach((fi, s) => { times[fi] = r.times[s]; });
     if (!snapped || mode === 'walk') snapped = r.snapped;
   }
@@ -109,11 +126,12 @@ export async function scoreAll(friends, cands, obj, table, signal) {
  * @param opts.venues async (box) => [{lat, lon, ...}] or null for "anywhere"
  */
 export async function farSearch(friends, { obj, k = 5, venues, table = osrmTable, onStatus = () => {}, signal }) {
+  const onWait = s => onStatus(`The routing service is busy. Trying again in ${s} s…`);
   const box = padBox(boxOf(friends), 0.12);
   if (spanM(box) > MAX_SPAN_M) throw new Error(`Your friends are more than ${MAX_SPAN_M / 1000} km apart. That's too far for now.`);
 
   onStatus('Comparing travel times across the area…');
-  const probes = await scoreAll(friends, grid(box, GRID), obj, table, signal);
+  const probes = await scoreAll(friends, grid(box, GRID), obj, table, signal, onWait);
   const good = pickTop(probes, 3);
   if (!good.length) throw new Error('No place found that everyone can reach. Check that nobody is on an island or across a border without roads.');
 
@@ -131,7 +149,7 @@ export async function farSearch(friends, { obj, k = 5, venues, table = osrmTable
     let best = good, b = region, seen = [...probes];
     for (let round = 0; round < 2; round++) {
       onStatus(`Narrowing down (${round + 1}/2)…`);
-      const pts = await scoreAll(friends, grid(b, GRID), obj, table, signal);
+      const pts = await scoreAll(friends, grid(b, GRID), obj, table, signal, onWait);
       seen = seen.concat(pts);
       best = pickTop(seen, 3);
       const bb = boxOf(best), cl = (b.north - b.south) / GRID * 1.5, co = (b.east - b.west) / GRID * 1.5;
@@ -146,6 +164,6 @@ export async function farSearch(friends, { obj, k = 5, venues, table = osrmTable
   cands = found.map(v => ({ ...v, d: near(v) })).sort((a, b) => a.d - b.d).slice(0, MAX_CANDS);
 
   onStatus(`Checking ${cands.length} places…`);
-  const scored = await scoreAll(friends, cands, obj, table, signal);
+  const scored = await scoreAll(friends, cands, obj, table, signal, onWait);
   return { results: pickTop(scored, k), checked: probes.length + cands.length };
 }
