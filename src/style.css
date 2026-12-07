@@ -1,0 +1,26 @@
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#16181d);--ink:light-dark(#1a1b1e,#eceef2);--mute:light-dark(#62656d,#a2a6b0);--line:light-dark(#e3e4e8,#2c2f36);--acc:light-dark(#1f2937,#f3f4f6);--onacc:light-dark(#fff,#111)}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink)}
+#map{position:absolute;inset:0}
+#cv{position:absolute;inset:0;pointer-events:none;z-index:450;transition:opacity .15s}
+#panel{position:absolute;z-index:1000;left:16px;top:16px;width:340px;max-height:calc(100% - 32px);overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:0 6px 24px rgba(0,0,0,.18)}
+h1{font-size:19px;margin:0 0 4px}
+.hint{color:var(--mute);font-size:13px;margin:0 0 12px}
+.row{display:flex;gap:8px;align-items:center;margin:8px 0}
+.row label{flex:0 0 92px;font-size:13px;color:var(--mute)}
+select,button,input[type=range]{font:inherit;flex:1;min-width:0}
+select{padding:7px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+button{padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);cursor:pointer}
+button:disabled{opacity:.6;cursor:progress}
+button.primary{background:var(--acc);color:var(--onacc);border-color:var(--acc)}
+button:focus-visible,select:focus-visible{outline:2px solid #378ADD;outline-offset:2px}
+#status{font-size:13px;color:var(--mute);margin:8px 0;min-height:1.4em}
+#friends{list-style:none;padding:0;margin:10px 0 0}
+#friends li{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--line);font-size:14px}
+#friends li span.t{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dot{width:12px;height:12px;border-radius:50%;flex:none}
+#result{font-size:14px;margin-top:10px}
+#result a{color:#378ADD}
+.pin{width:28px;height:28px;border-radius:50%;border:3px solid #fff;color:#fff;font:600 13px/22px system-ui;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+@media(max-width:640px){#panel{left:0;right:0;top:auto;bottom:0;width:auto;max-height:46%;border-radius:14px 14px 0 0}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meet in the middle</title>
+<meta name="description" content="Find the fairest café, bar or street corner for a group of friends to meet, using real OpenStreetMap streets.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="src/style.css">
+</head>
+<body>
+<div id="map"></div>
+<canvas id="cv"></canvas>
+<div id="panel">
+  <h1>Meet in the middle</h1>
+  <p class="hint">Move the map to your area and load the streets. Then tap the map to place friends (drag to move them) and find the spot.</p>
+  <div class="row"><button id="load">Load streets in view</button></div>
+  <div class="row"><label for="mode">Travel by</label><select id="mode"><option value="walk">Walking</option><option value="bike" selected>Cycling</option><option value="car">Car</option></select></div>
+  <div class="row"><label for="obj">Best means</label><select id="obj"><option value="max">Fairest (shortest longest trip)</option><option value="sum">Least total travel</option></select></div>
+  <div class="row"><label for="meet">Meet at</label><select id="meet"><option value="venue">Cafés, bars, restaurants</option><option value="any">Anywhere on a street</option></select></div>
+  <div class="row"><label for="goal">Search</label><select id="goal"><option value="1">Aimed at the others</option><option value="0">Plain circles</option></select></div>
+  <div class="row"><label for="speed">Animation</label><input id="speed" type="range" min="20" max="4000" step="20" value="400"></div>
+  <div class="row"><button id="go" class="primary">Find the spot</button><button id="clear">Clear friends</button></div>
+  <div id="status" role="status">Streets not loaded yet.</div>
+  <ul id="friends"></ul>
+  <div id="result"></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
