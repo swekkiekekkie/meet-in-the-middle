@@ -8,6 +8,8 @@ const ENDPOINTS = [
 ];
 const ROUNDS = 3;
 const PAUSE_S = [0, 5, 15];
+const FIRST_BYTE_MS = 20_000;
+const DOWNLOAD_MS = 90_000;
 
 export const MAX_KM2 = 30;
 
@@ -19,8 +21,9 @@ const host = url => new URL(url).hostname;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function fetchOne(url, q, onProgress) {
+  /* A busy server can hold the request in its queue; give up quickly unless it answers. */
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 90_000);
+  let timer = setTimeout(() => ctl.abort(), FIRST_BYTE_MS);
   try {
     const res = await fetch(url, {
       method: 'POST',
@@ -29,6 +32,8 @@ async function fetchOne(url, q, onProgress) {
       signal: ctl.signal,
     });
     if (!res.ok) throw new Error(res.status === 429 || res.status >= 502 ? 'busy' : 'HTTP ' + res.status);
+    clearTimeout(timer);
+    timer = setTimeout(() => ctl.abort(), DOWNLOAD_MS);
     const reader = res.body.getReader();
     const chunks = [];
     let got = 0;

@@ -24,3 +24,4 @@ button:focus-visible,select:focus-visible{outline:2px solid #378ADD;outline-offs
 .pin{width:28px;height:28px;border-radius:50%;border:3px solid #fff;color:#fff;font:600 13px/22px system-ui;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,.4)}
 @media(max-width:640px){#panel{left:0;right:0;top:auto;bottom:0;width:auto;max-height:46%;border-radius:14px 14px 0 0}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.leaflet-tile-pane{filter:saturate(.35) contrast(.9) brightness(1.04)}

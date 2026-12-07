@@ -75,7 +75,7 @@ export class Overlay {
     const { G, run, colors } = this.getState();
     cx.clearRect(0, 0, cv.width, cv.height);
     if (!G || !px) return;
-    cx.strokeStyle = '#6b7280'; cx.globalAlpha = .28; cx.lineWidth = 1;
+    cx.strokeStyle = '#374151'; cx.globalAlpha = .45; cx.lineWidth = 1.2;
     cx.beginPath();
     for (let a = 0; a < G.n; a++) {
       const e = G.adj[a];
