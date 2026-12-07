@@ -86,9 +86,12 @@ export function buildGraph(raw, mode) {
   const G = {
     n: lat.length, lat: Float64Array.from(lat), lon: Float64Array.from(lon), adj, mode, edges,
     vmax: vmax || 1, venues: [], venueAt: new Map(), grid: new Map(),
+    main: largestSCC(adj),
   };
+  /* Only nodes in the main strongly connected part are snapped to or used as meeting spots,
+     so everyone can always reach every candidate (no isolated car parks or one-way dead ends). */
   for (let i = 0; i < G.n; i++) {
-    if (!G.adj[i].length) continue;
+    if (!G.main[i]) continue;
     const k = Math.floor(G.lat[i] / CELL) + ':' + Math.floor(G.lon[i] / CELL);
     let a = G.grid.get(k);
     if (!a) G.grid.set(k, a = []);
@@ -102,6 +105,40 @@ export function buildGraph(raw, mode) {
     if (!G.venueAt.has(node)) G.venueAt.set(node, G.venues.length - 1);
   }
   return G;
+}
+
+/** Uint8Array marking the largest strongly connected component (iterative Tarjan). */
+export function largestSCC(adj) {
+  const n = adj.length;
+  const index = new Int32Array(n).fill(-1), low = new Int32Array(n), onStack = new Uint8Array(n);
+  const comp = new Int32Array(n).fill(-1);
+  const stack = [], call = [];
+  let next = 0, nComp = 0, bestComp = -1, bestSize = 0;
+  for (let root = 0; root < n; root++) {
+    if (index[root] >= 0) continue;
+    call.push(root, 0);
+    while (call.length) {
+      const j = call.pop(), v = call.pop();
+      if (j === 0) { index[v] = low[v] = next++; stack.push(v); onStack[v] = 1; }
+      else { const w = adj[v][j - 2]; if (low[w] < low[v]) low[v] = low[w]; }
+      let k = j, pushed = false;
+      for (; k < adj[v].length; k += 2) {
+        const w = adj[v][k];
+        if (index[w] < 0) { call.push(v, k + 2, w, 0); pushed = true; break; }
+        if (onStack[w] && index[w] < low[v]) low[v] = index[w];
+      }
+      if (pushed) continue;
+      if (low[v] === index[v]) {
+        let size = 0, w;
+        do { w = stack.pop(); onStack[w] = 0; comp[w] = nComp; size++; } while (w !== v);
+        if (size > bestSize) { bestSize = size; bestComp = nComp; }
+        nComp++;
+      }
+    }
+  }
+  const main = new Uint8Array(n);
+  for (let i = 0; i < n; i++) if (comp[i] === bestComp && adj[i].length) main[i] = 1;
+  return main;
 }
 
 /** Index of the nearest routable node, or -1. */

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildGraph, nearest } from '../src/graph.js';
+import { buildGraph, nearest, largestSCC } from '../src/graph.js';
 import { Search } from '../src/search.js';
 
 /* Random-ish street grid around Nijmegen, with some one-way and missing links. */
@@ -43,7 +43,7 @@ function dijkstra(G, s) {
 
 function bruteBest(G, sources, obj, venuesOnly) {
   const ds = sources.map(s => dijkstra(G, s));
-  const cands = venuesOnly && G.venues.length ? [...G.venueAt.keys()] : [...Array(G.n).keys()].filter(i => G.adj[i].length);
+  const cands = venuesOnly && G.venues.length ? [...G.venueAt.keys()] : [...Array(G.n).keys()].filter(i => G.main[i]);
   let best = Infinity;
   for (const v of cands) {
     const xs = ds.map(d => d[v]);
@@ -64,11 +64,32 @@ for (const mode of ['walk', 'bike', 'car']) {
             const sources = pts.map(([la, lo]) => nearest(G, la, lo));
             const run = new Search(G, sources, { obj, goal, venuesOnly }).runToEnd();
             const expected = bruteBest(G, sources, obj, venuesOnly);
-            if (expected === Infinity) assert.equal(run.best, -1);
-            else assert.ok(Math.abs(run.bestScore - expected) < 1e-6, `seed ${seed}: got ${run.bestScore}, want ${expected}`);
+            assert.ok(run.best >= 0, `seed ${seed}: no meeting spot found`);
+            assert.ok(Math.abs(run.bestScore - expected) < 1e-6, `seed ${seed}: got ${run.bestScore}, want ${expected}`);
           }
         });
       }
     }
   }
 }
+
+test('largestSCC matches brute-force mutual reachability', () => {
+  for (let seed = 1; seed <= 10; seed++) {
+    for (const mode of ['walk', 'bike', 'car']) {
+      const G = buildGraph(makeRaw(seed, 9), mode);
+      const reach = [...Array(G.n).keys()].map(s => dijkstra(G, s));
+      const main = largestSCC(G.adj);
+      const members = [...Array(G.n).keys()].filter(i => main[i]);
+      for (const a of members) for (const b of members) assert.ok(reach[a][b] < Infinity);
+      // no larger mutually reachable set exists
+      let biggest = 0;
+      for (let a = 0; a < G.n; a++) {
+        if (!G.adj[a].length) continue;
+        let size = 0;
+        for (let b = 0; b < G.n; b++) if (reach[a][b] < Infinity && reach[b][a] < Infinity) size++;
+        biggest = Math.max(biggest, size);
+      }
+      assert.equal(members.length, biggest, `seed ${seed} ${mode}`);
+    }
+  }
+});

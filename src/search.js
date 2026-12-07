@@ -26,7 +26,7 @@ export class Search {
       this.candList = Int32Array.from(G.venueAt.keys());
     } else {
       const a = [];
-      for (let i = 0; i < V; i++) if (G.adj[i].length) { this.cand[i] = 1; a.push(i); }
+      for (let i = 0; i < V; i++) if (G.main[i]) { this.cand[i] = 1; a.push(i); }
       this.candList = Int32Array.from(a);
     }
     this.cnt = new Uint8Array(V);
