@@ -138,13 +138,14 @@ button.busy::after{content:"";position:absolute;inset:0;margin:auto;width:18px;h
 
 /* ---------- phone: bottom sheet ---------- */
 @media (max-width:640px){
-  #panel{left:0;right:0;bottom:0;top:auto;width:auto;max-height:72%;border-radius:18px 18px 0 0;border-bottom:0;padding-bottom:env(safe-area-inset-bottom)}
+  #panel{left:0;right:0;bottom:0;top:auto;width:auto;max-height:58%;border-radius:18px 18px 0 0;border-bottom:0;padding-bottom:env(safe-area-inset-bottom)}
   .handle{display:block;width:100%;min-height:22px;padding:8px 0 0;border:0;background:transparent;border-radius:0}
   .handle span{display:block;width:40px;height:5px;border-radius:3px;background:var(--line);margin:0 auto}
   .top{padding-top:4px}
   #panel.collapsed .body{display:none}
   #panel.collapsed .status:empty{display:none}
-  .leaflet-bottom.leaflet-right{bottom:auto;top:56px}
+  .leaflet-control-zoom{display:none}
+  .leaflet-bottom.leaflet-right{bottom:auto;top:0}
   button,.chip{min-height:44px}
   .seg button{min-height:40px}
   .toast{bottom:auto;top:16px}

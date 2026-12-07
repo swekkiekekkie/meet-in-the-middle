@@ -24,7 +24,7 @@ const MODES = {
 const KIND_TAGS = { cafe: ['cafe'], bar: ['bar', 'pub'], restaurant: ['restaurant'] };
 const KIND_LABEL = { cafe: 'Café', bar: 'Bar', pub: 'Pub', restaurant: 'Restaurant' };
 const TOP_K = 5;
-const FAR_M = 250;
+const FAR_M = 1000;
 const SPEEDS = [20, 50, 100, 200, 400, 800, 1600, 3200, 8000, 20000, Infinity];
 const min = s => Math.max(1, Math.round(s / 60)) + ' min';
 
@@ -57,6 +57,7 @@ const state = {
   results: null,        // display items
   sel: 0,
   live: false,          // re-run automatically after the first search
+  fitNext: true,        // zoom to the group when the next results arrive
 };
 let netSeq = 0, runSeq = 0, findSeq = 0;
 
@@ -279,7 +280,8 @@ async function find() {
     overlay.setNet(base.lat, base.lon, modes.map(m => graphs[m].segs));
     overlay.startTrees(friends.map(f => f.color));
     const id = ++runSeq;
-    state.run = { id, entry, friends, venueByNode, waiting: false, done: false, first: !state.live };
+    state.run = { id, entry, friends, venueByNode, waiting: false, done: false, first: state.fitNext };
+    state.fitNext = false;
     worker.postMessage({
       type: 'start', runId: id, netId: entry.id,
       friends: friends.map(f => ({ node: f.node, mode: f.mode })),
@@ -352,6 +354,7 @@ function showResults(results, exp) {
     fitTo(L.latLngBounds(pts));
   }
   if (isPhone()) setSheet(true);
+  $('results').scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 }
 
 function clearResults() {
@@ -443,7 +446,7 @@ function updateSteps() {
 function updateSummary() {
   const n = state.friends.length;
   const r = state.results?.[state.sel];
-  $('summary').textContent = r ? `${r.name} · ${min(r.longest)} longest trip`
+  $('summary').textContent = r ? `${r.name} · ${state.obj === 'max' ? min(r.longest) + ' longest trip' : min(r.total) + ' in total'}`
     : n === 0 ? 'Find a fair place to meet.'
       : `${n} friend${n > 1 ? 's' : ''}${n < 2 ? ' · add one more' : ''}`;
 }
@@ -452,7 +455,7 @@ function fitTo(bounds) {
   const phone = isPhone();
   map.fitBounds(bounds, {
     paddingTopLeft: phone ? [30, 30] : [400, 40],
-    paddingBottomRight: phone ? [30, innerHeight * 0.45] : [50, 40],
+    paddingBottomRight: phone ? [30, ($('panel').classList.contains('collapsed') ? 90 : $('panel').offsetHeight) + 20] : [50, 40],
     maxZoom: 16,
   });
 }
