@@ -1,7 +1,13 @@
+/* Public Overpass instances. They are often busy or briefly broken, so we try them all
+   and retry a few rounds with a growing pause. */
 const ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
 ];
+const ROUNDS = 3;
+const PAUSE_S = [0, 5, 15];
 
 export const MAX_KM2 = 30;
 
@@ -9,42 +15,70 @@ export function areaKm2({ south: S, west: W, north: N, east: E }) {
   return (N - S) * 111 * (E - W) * 111 * Math.cos((N + S) / 2 * Math.PI / 180);
 }
 
+const host = url => new URL(url).hostname;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function fetchOne(url, q, onProgress) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 90_000);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      body: 'data=' + encodeURIComponent(q),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      signal: ctl.signal,
+    });
+    if (!res.ok) throw new Error(res.status === 429 || res.status >= 502 ? 'busy' : 'HTTP ' + res.status);
+    const reader = res.body.getReader();
+    const chunks = [];
+    let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      got += value.length;
+      onProgress({ phase: 'download', bytes: got, host: host(url) });
+    }
+    const buf = new Uint8Array(got);
+    let o = 0;
+    for (const c of chunks) { buf.set(c, o); o += c.length; }
+    const text = new TextDecoder().decode(buf);
+    /* Overpass reports errors as an HTML page with status 200. */
+    if (!text.trimStart().startsWith('{')) throw new Error('server error');
+    const data = JSON.parse(text);
+    if (data.remark && /error|timed out|out of memory/i.test(data.remark)) throw new Error(data.remark);
+    return data;
+  } catch (err) {
+    throw err.name === 'AbortError' ? new Error('timed out') : err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Download all highways plus cafés/bars/pubs/restaurants in a bounding box from Overpass.
- * Tries each endpoint in turn; throws if all fail.
+ * Throws an Error listing what each server said if every attempt fails.
  * @param {{south:number,west:number,north:number,east:number}} box
- * @param {(bytes:number)=>void} [onProgress]
+ * @param {(p:{phase:string,host?:string,bytes?:number,wait?:number})=>void} [onProgress]
  */
 export async function fetchStreets(box, onProgress = () => {}) {
   const bb = `${box.south},${box.west},${box.north},${box.east}`;
   const q = `[out:json][timeout:60];(way["highway"](${bb});node["amenity"~"^(cafe|bar|pub|restaurant)$"](${bb}););out body;>;out skel qt;`;
-  let lastErr;
-  for (const url of ENDPOINTS) {
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        body: 'data=' + encodeURIComponent(q),
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const reader = res.body.getReader();
-      const chunks = [];
-      let got = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        chunks.push(value);
-        got += value.length;
-        onProgress(got);
+  const why = {};
+  for (let round = 0; round < ROUNDS; round++) {
+    for (let s = PAUSE_S[round]; s > 0; s--) {
+      onProgress({ phase: 'wait', wait: s });
+      await sleep(1000);
+    }
+    for (const url of ENDPOINTS) {
+      onProgress({ phase: 'ask', host: host(url) });
+      try {
+        return await fetchOne(url, q, onProgress);
+      } catch (err) {
+        console.warn(url, err);
+        why[host(url)] = err.message;
       }
-      const buf = new Uint8Array(got);
-      let o = 0;
-      for (const c of chunks) { buf.set(c, o); o += c.length; }
-      return JSON.parse(new TextDecoder().decode(buf));
-    } catch (err) {
-      console.warn(url, err);
-      lastErr = err;
     }
   }
-  throw lastErr;
+  throw new Error(Object.entries(why).map(([h, m]) => `${h}: ${m}`).join('; '));
 }

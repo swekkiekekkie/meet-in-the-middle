@@ -19,26 +19,19 @@ const FAR_M = 250;
 const state = { raw: null, G: null, run: null, friends: [] };
 
 /* ---------- map ---------- */
-const map = L.map('map').setView([51.8426, 5.8546], 15);
-const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
-const TILES = [
-  ['https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-    { subdomains: 'abcd', maxZoom: 20, attribution: OSM_ATTR + ' &copy; <a href="https://carto.com/attributions">CARTO</a>' }],
-  ['https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: OSM_ATTR }],
-];
-let tiles = null;
-function useTiles(i) {
-  if (tiles) tiles.remove();
+const map = L.map('map', { zoomControl: false }).setView([51.8426, 5.8546], 15);
+L.control.zoom({ position: 'topright' }).addTo(map);
+{
   let errs = 0, ok = 0;
-  tiles = L.tileLayer(TILES[i][0], TILES[i][1]).addTo(map);
-  tiles.on('tileload', () => { ok++; });
-  tiles.on('tileerror', () => {
-    if (ok > 0 || ++errs < 4) return;
-    if (i + 1 < TILES.length) useTiles(i + 1);
-    else status("The map background won't load (no connection, or the tile servers blocked it). Loading streets still works.");
-  });
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  }).addTo(map)
+    .on('tileload', () => { ok++; })
+    .on('tileerror', () => {
+      if (ok === 0 && ++errs === 4) status("The map background won't load. Loading streets may still work.");
+    });
 }
-useTiles(0);
 const routeLayer = L.layerGroup().addTo(map);
 const overlay = new Overlay(map, $('cv'), () => ({
   G: state.G, run: state.run, colors: state.friends.map(f => f.color),
@@ -54,12 +47,16 @@ async function loadStreets() {
     return;
   }
   $('load').disabled = true;
-  status('Asking OpenStreetMap for streets…');
   try {
-    state.raw = await fetchStreets(box, got => status(`Downloading streets… ${(got / 1e6).toFixed(1)} MB`));
+    state.raw = await fetchStreets(box, p => {
+      if (p.phase === 'ask') status(`Asking ${p.host} for streets…`);
+      else if (p.phase === 'wait') status(`All OpenStreetMap servers are busy. Trying again in ${p.wait} s…`);
+      else status(`Downloading streets from ${p.host}… ${(p.bytes / 1e6).toFixed(1)} MB`);
+    });
     rebuild();
-  } catch {
-    status("Couldn't reach the Overpass servers. Wait a minute and try again, or zoom in.");
+  } catch (err) {
+    console.warn(err);
+    status("The OpenStreetMap servers are busy or down right now. Wait a few minutes and try again, or zoom in to ask for less.");
   } finally {
     $('load').disabled = false;
   }
