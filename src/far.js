@@ -1,15 +1,22 @@
 /* Long-distance mode: for groups too spread out to download every street, ask the public
    OSRM routing service (FOSSGIS, the one behind openstreetmap.org directions) for travel-time
-   tables instead. Two rounds: a coarse grid over the whole group, then the real venues (or a
-   finer grid) around the best part of it. Exact among the places it checks, not guaranteed
-   to be the true optimum like the local search. */
+   tables instead. That service answers about one request per 10 seconds per user, so we keep
+   requests few and large: a straight-line estimate finds the promising area for free, then ONE
+   table request per travel mode scores the real venues (or a grid) there. Exact among the places
+   it checks, not guaranteed to be the true optimum like the local search. */
 import { metres } from './util.js';
 
 const BASE = 'https://routing.openstreetmap.de/routed-';
 export const PROFILE = { walk: 'foot', bike: 'bike', car: 'car' };
-const MAX_COORDS = 100;
-const GRID = 8;
-const MAX_CANDS = 150;
+const MAX_COORDS = 300;
+const EST_GRID = 30;
+const AREA_GRID = 14;
+const MAX_CANDS = 250;
+/* Rough door-to-door speeds (m/s) for the free estimate, applied to straight lines × DETOUR. */
+const EST_SPEED = { walk: 1.3, bike: 4.2, car: 13 };
+const DETOUR = 1.3;
+/* Area worth checking: everywhere the estimate is within this factor of the best estimate. */
+const SLACK = 1.25;
 export const MAX_SPAN_M = 300_000;
 
 const ll = p => `${p.lon.toFixed(5)},${p.lat.toFixed(5)}`;
@@ -55,10 +62,16 @@ export async function osrmTable(mode, sources, dests, signal, onWait) {
   return { times, snapped };
 }
 
-/** Route geometry [[lat, lon], ...] from a to b. */
-export async function osrmRoute(mode, a, b, signal) {
-  const j = await getJSON(`${BASE}${PROFILE[mode]}/route/v1/driving/${ll(a)};${ll(b)}?overview=full&geometries=geojson`, signal);
-  return j.routes[0].geometry.coordinates.map(([lo, la]) => [la, lo]);
+/**
+ * Routes from each origin to the same destination, in ONE request: the route goes
+ * o1 → dest → o2 → dest → … and every other leg is one origin's way there.
+ * Returns [[lat, lon], ...] per origin.
+ */
+export async function osrmRoutes(mode, origins, dest, signal) {
+  const pts = origins.flatMap(o => [o, dest]);
+  const j = await getJSON(`${BASE}${PROFILE[mode]}/route/v1/driving/${pts.map(ll).join(';')}?overview=false&steps=true&geometries=geojson`, signal);
+  const legs = j.routes[0].legs;
+  return origins.map((_, i) => legs[2 * i].steps.flatMap(st => st.geometry.coordinates.map(([lo, la]) => [la, lo])));
 }
 
 /* ---------- pure helpers ---------- */
@@ -121,49 +134,66 @@ export async function scoreAll(friends, cands, obj, table, signal, onWait) {
   });
 }
 
+export const estimate = (f, p) => DETOUR * metres(f.lat, f.lon, p.lat, p.lon) / EST_SPEED[f.mode];
+const combine = (t, obj) => obj === 'max' ? Math.max(...t) : t.reduce((a, b) => a + b, 0);
+
+/** The part of the group's area where the straight-line estimate is close to its best. */
+export function promisingArea(friends, obj) {
+  const box = padBox(boxOf(friends), 0.12);
+  const pts = grid(box, EST_GRID).map(p => ({ ...p, est: combine(friends.map(f => estimate(f, p)), obj) }));
+  const best = Math.min(...pts.map(p => p.est));
+  const keep = pts.filter(p => p.est <= best * SLACK);
+  const b = boxOf(keep), cl = (box.north - box.south) / EST_GRID, co = (box.east - box.west) / EST_GRID;
+  return { box, region: { south: b.south - cl, north: b.north + cl, west: b.west - co, east: b.east + co } };
+}
+
+/** Up to n venues: the best-estimated half, plus the best one in each patch of a grid for spread. */
+export function sampleVenues(found, friends, obj, region, n = MAX_CANDS) {
+  const scored = found.map(v => ({ ...v, est: combine(friends.map(f => estimate(f, v)), obj) }))
+    .sort((a, b) => a.est - b.est);
+  if (scored.length <= n) return scored;
+  const out = new Set(scored.slice(0, n >> 1));
+  const cells = new Map(), g = 12;
+  for (const v of scored) {
+    const k = Math.floor((v.lat - region.south) / (region.north - region.south) * g) + ':' +
+      Math.floor((v.lon - region.west) / (region.east - region.west) * g);
+    if (!cells.has(k)) cells.set(k, v);
+  }
+  for (const v of cells.values()) { if (out.size >= n) break; out.add(v); }
+  for (const v of scored) { if (out.size >= n) break; out.add(v); }
+  return [...out];
+}
+
 /**
  * @param friends [{lat, lon, mode}]
  * @param opts.venues async (box) => [{lat, lon, ...}] or null for "anywhere"
  */
 export async function farSearch(friends, { obj, k = 5, venues, table = osrmTable, onStatus = () => {}, signal }) {
   const onWait = s => onStatus(`The routing service is busy. Trying again in ${s} s…`);
-  const box = padBox(boxOf(friends), 0.12);
-  if (spanM(box) > MAX_SPAN_M) throw new Error(`Your friends are more than ${MAX_SPAN_M / 1000} km apart. That's too far for now.`);
+  if (spanM(padBox(boxOf(friends), 0)) > MAX_SPAN_M) throw new Error(`Your friends are more than ${MAX_SPAN_M / 1000} km apart. That's too far for now.`);
 
-  onStatus('Comparing travel times across the area…');
-  const probes = await scoreAll(friends, grid(box, GRID), obj, table, signal, onWait);
-  const good = pickTop(probes, 3);
-  if (!good.length) throw new Error('No place found that everyone can reach. Check that nobody is on an island or across a border without roads.');
-
-  const cellLat = (box.north - box.south) / GRID, cellLon = (box.east - box.west) / GRID;
-  const around = f => {
-    const b = boxOf(good);
-    return { south: b.south - cellLat * f, north: b.north + cellLat * f, west: b.west - cellLon * f, east: b.east + cellLon * f };
-  };
-
-  let cands, region = around(1.5);
-  onStatus('Looking for places in the best area…');
+  let { box, region } = promisingArea(friends, obj);
+  onStatus('Looking for places in the area between you…');
   let found = await venues(region);
+  let cands;
   if (found === null) {
-    /* anywhere: zoom in twice with finer grids around the best points so far */
-    let best = good, b = region, seen = [...probes];
-    for (let round = 0; round < 2; round++) {
-      onStatus(`Narrowing down (${round + 1}/2)…`);
-      const pts = await scoreAll(friends, grid(b, GRID), obj, table, signal, onWait);
-      seen = seen.concat(pts);
-      best = pickTop(seen, 3);
-      const bb = boxOf(best), cl = (b.north - b.south) / GRID * 1.5, co = (b.east - b.west) / GRID * 1.5;
-      b = { south: bb.south - cl, north: bb.north + cl, west: bb.west - co, east: bb.east + co };
+    cands = grid(region, AREA_GRID);
+  } else {
+    if (!found.length) {
+      const grow = (b, f) => { const h = (b.north - b.south) * f, w = (b.east - b.west) * f; return { south: b.south - h, north: b.north + h, west: b.west - w, east: b.east + w }; };
+      region = grow(region, 0.5);
+      found = await venues(region);
     }
-    const spread = Math.max(300, metres(0, 0, cellLat, 0) / 2);
-    return { results: pickTop(seen.map(p => ({ ...p, lat: p.snap.lat, lon: p.snap.lon })), k, spread), checked: seen.length };
+    if (!found.length) throw new Error('No matching places in the area between your friends. Try other kinds of place or Anywhere.');
+    cands = sampleVenues(found, friends, obj, region);
   }
-  if (!found.length) { region = around(3); found = await venues(region); }
-  if (!found.length) throw new Error('No matching places in the area between your friends. Try other kinds of place or Anywhere.');
-  const near = v => Math.min(...good.map(g => metres(v.lat, v.lon, g.lat, g.lon)));
-  cands = found.map(v => ({ ...v, d: near(v) })).sort((a, b) => a.d - b.d).slice(0, MAX_CANDS);
 
-  onStatus(`Checking ${cands.length} places…`);
+  const modes = new Set(friends.map(f => f.mode)).size;
+  onStatus(`Getting real travel times for ${cands.length} places` + (modes > 1 ? ` (${modes} travel modes, about 10 s each)…` : '…'));
   const scored = await scoreAll(friends, cands, obj, table, signal, onWait);
-  return { results: pickTop(scored, k), checked: probes.length + cands.length };
+  if (!scored.some(x => isFinite(x.score))) throw new Error('No place found that everyone can reach. Check that nobody is on an island or across a border without roads.');
+  const results = found === null
+    ? pickTop(scored.map(p => ({ ...p, lat: p.snap.lat, lon: p.snap.lon })), k, Math.max(300, spanM(region) / AREA_GRID / 2))
+    : pickTop(scored, k);
+  return { results, checked: cands.length, box };
 }

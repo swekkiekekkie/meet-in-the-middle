@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { farSearch, pickTop, padBox, grid, boxOf, scoreAll } from '../src/far.js';
+import { farSearch, pickTop, padBox, grid, boxOf, scoreAll, promisingArea, sampleVenues } from '../src/far.js';
 import { metres } from '../src/util.js';
 
 const SPEED = { walk: 1.4, bike: 4.5, car: 14 };
@@ -71,11 +71,35 @@ test('venues: widens the area once when nothing is found, then gives a clear err
   assert.equal(calls, 2);
 });
 
-test('requests stay small: one table call per mode per round, ≤100 points each', async () => {
-  const log = [];
-  await farSearch(GROUPS[2], { obj: 'max', venues: async () => null, table: fakeTable(log) });
-  assert.equal(log.length, 3 * 3); // car, bike, walk × 3 rounds (coarse + 2 refinements)
-  // (chunking to 100 coordinates happens inside osrmTable; the fake sees whole lists)
+test('one table request per travel mode, ≤300 points each', async () => {
+  for (const friends of GROUPS) {
+    const log = [];
+    await farSearch(friends, { obj: 'max', venues: async () => null, table: fakeTable(log) });
+    assert.equal(log.length, new Set(friends.map(f => f.mode)).size);
+    assert.ok(log.every(l => l.n <= 300));
+  }
+});
+
+test('the promising area contains the true best spot', () => {
+  for (const obj of ['max', 'sum']) for (const friends of GROUPS) {
+    const { box, region } = promisingArea(friends, obj);
+    const pts = grid(box, 120);
+    const best = pts.reduce((a, p) => score(friends, p, obj) < score(friends, a, obj) ? p : a);
+    assert.ok(best.lat >= region.south && best.lat <= region.north && best.lon >= region.west && best.lon <= region.east);
+  }
+});
+
+test('sampleVenues keeps the best-estimated and covers the area', () => {
+  const friends = GROUPS[0];
+  const { region } = promisingArea(friends, 'max');
+  const many = grid(region, 40).map((p, i) => ({ ...p, name: 'V' + i }));
+  const picked = sampleVenues(many, friends, 'max', region, 250);
+  assert.equal(picked.length, 250);
+  assert.equal(new Set(picked).size, 250);
+  const bestEst = many.reduce((a, v) => score(friends, v, 'max') < score(friends, a, 'max') ? v : a);
+  assert.ok(picked.some(v => v.name === bestEst.name));
+  const latSpan = Math.max(...picked.map(v => v.lat)) - Math.min(...picked.map(v => v.lat));
+  assert.ok(latSpan > (region.north - region.south) * 0.7);
 });
 
 test('unreachable places are ignored; nothing reachable is an error', async () => {

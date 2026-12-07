@@ -1,11 +1,11 @@
 import { metres, esc } from './util.js';
 import { fetchStreets, fetchVenues, areaKm2, MAX_KM2 } from './osm.js';
-import { farSearch, osrmRoute } from './far.js';
+import { farSearch, osrmRoutes } from './far.js';
 import { buildBase, buildModeGraph, nearest } from './graph.js';
 import { Overlay } from './overlay.js';
 import { isOpen } from './hours.js';
 import { encodeState, decodeState, MAX_FRIENDS } from './share.js';
-import { searchPlaces } from './geocode.js';
+import { searchPlaces, placeName } from './geocode.js';
 
 const $ = id => document.getElementById(id);
 const status = t => { $('status').textContent = t; };
@@ -327,6 +327,7 @@ async function findFar(friends, seq) {
       times: r.times, paths: null,
       lat: venue ? r.lat : r.snap.lat, lon: venue ? r.lon : r.snap.lon,
       name: venue ? (r.name || KIND_LABEL[r.kind] || r.kind) : r.snap.name ? `On ${r.snap.name}` : 'Meeting point',
+      unnamed: !venue && !r.snap.name,
       kind: venue ? (KIND_LABEL[r.kind] || r.kind) : 'Street',
       open: venue ? r.open : null,
     };
@@ -460,13 +461,26 @@ function drawRoutes() {
   const r = state.results?.[state.sel], run = state.run;
   if (!r) return;
   if (run.far) {
+    if (r.unnamed && !r.naming) {
+      r.naming = true;
+      placeName(r.lat, r.lon).then(n => {
+        if (!n) return;
+        r.name = `Near ${n}`; r.unnamed = false;
+        if (state.run === run) { renderResults(); updateSummary(); drawSpots(); }
+      }).catch(() => {});
+    }
     if (r.lines) return drawLines(r.lines);
     if (r.loading) return;
     r.loading = true;
-    Promise.all(run.friends.map(f => {
-      const p = posOf(f);
-      return osrmRoute(f.mode, { lat: p.lat, lon: p.lng }, r).catch(() => null);
-    })).then(lines => {
+    /* one request per travel mode: the free routing service allows about one per 10 s */
+    const byMode = new Map();
+    run.friends.forEach((f, i) => { if (!byMode.has(f.mode)) byMode.set(f.mode, []); byMode.get(f.mode).push(i); });
+    Promise.all([...byMode].map(([mode, idx]) =>
+      osrmRoutes(mode, idx.map(i => { const p = posOf(run.friends[i]); return { lat: p.lat, lon: p.lng }; }), r)
+        .then(ls => idx.map((fi, j) => [fi, ls[j]])).catch(() => []),
+    )).then(parts => {
+      const lines = run.friends.map(() => null);
+      for (const part of parts) for (const [fi, l] of part) lines[fi] = l;
       r.loading = false;
       r.lines = lines;
       if (state.run === run && state.results?.[state.sel] === r) drawLines(lines);

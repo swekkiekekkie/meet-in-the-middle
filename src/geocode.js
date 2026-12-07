@@ -17,3 +17,12 @@ export async function searchPlaces(q, view) {
     };
   });
 }
+
+/** Name of the village, suburb or town at a point, e.g. "Driebergen-Rijsenburg", or null. */
+export async function placeName(lat, lon) {
+  const p = new URLSearchParams({ format: 'jsonv2', lat: lat.toFixed(5), lon: lon.toFixed(5), zoom: '14' });
+  const res = await fetch('https://nominatim.openstreetmap.org/reverse?' + p);
+  if (!res.ok) return null;
+  const a = (await res.json()).address || {};
+  return a.village || a.suburb || a.town || a.hamlet || a.city || a.municipality || null;
+}
